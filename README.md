@@ -86,7 +86,7 @@ Back up existing worlds before adding any add-on.
 ### Updating
 
 Import the new `.mcaddon` the same way. Then open the world's settings and
-check that both **Mob Trophies** packs show version **1.2.1**. If an old
+check that both **Mob Trophies** packs show version **1.4.0**. If an old
 version is still active, deactivate it and activate the new one. Your
 collection progress is kept.
 
@@ -152,13 +152,55 @@ Good to know:
   Mobs without a useful player power give a related trait such as resistance,
   haste or regeneration.
 
+### Power HUD (1.3)
+
+Wear a head to see its power icon, name, level and XP above the hotbar.
+Special powers show a filling bar and remaining seconds, then **Ready**.
+The 13 icons distinguish beams, shots, blasts, teleports, dashes, cleansing,
+item collection, seed collection, flight, swimming, climbing, melee and
+passive effects. The HUD shares the action bar with other add-ons. Use
+**Trophy Ledger → Hide power HUD** to turn off the persistent display.
+The setting is saved per player. Brief feedback on attempts still appears.
+
+### Head Mastery (1.4)
+
+Each player levels each of the 205 heads separately in the current world.
+Duplicate copies of a variant share XP. Swapping variants preserves the
+mob's cooldown. Open **Trophy Ledger → Head Mastery** while wearing a head
+to see its upgrades. Category and variant pages also show saved progress.
+The ability cards below describe level 1.
+
+- Earn **1 XP** every 30 continuous seconds wearing a head.
+- Earn **2 XP** per successful crouch power. Projectiles must hit a living
+  target and credit the head that fired them. Empty blasts and cleanses,
+  failed teleports and missed beams earn nothing.
+- Earn **1 XP** for a melee trait hit on a mob, at most once every 5 seconds.
+- XP stops at 200. Removing the head removes its bonuses but keeps earned XP.
+
+| Level | Total XP | Heads with crouch powers | Other heads | Enderman |
+| --- | ---: | --- | --- | --- |
+| 1 | 0 | Base power | Base traits | 12-block teleport |
+| 2 | 20 | Power-specific boost shown in the Ledger | +1 Speed | 16-block teleport |
+| 3 | 60 | 20% shorter cooldown | +1 Haste | 3.2s cooldown |
+| 4 | 120 | +1 Resistance | +1 Resistance | Automatic escape |
+| 5 | 200 | 35% shorter cooldown overall | +1 Regeneration | Destination marker |
+
+At level 4, taking damage that leaves you alive at three hearts or less
+triggers an escape up to 16 blocks ahead if a landing is available. Escape
+recharges separately in 60 seconds. At level 5, stand on clear ground and
+open **Head Mastery → Set marker here**. **Return to marker** requires
+clear sight, a safe landing and a distance of at most 32 blocks in the same
+dimension. It shares your regular teleport cooldown. Setting a new marker
+replaces your old one.
+
 ### Collecting them all
 
 - A head counts as collected the first time it lands in your inventory or
   helmet slot. A mob counts towards the collection once you have any of its
   variants, and every variant is tracked too. Progress is saved per player in
   the world.
-- New players get a **Trophy Ledger** book. Use it to see your progress, split
+- New players get a **Trophy Ledger** book. If your inventory is full,
+  it arrives when you free a slot. Use it to see your progress, split
   into Passive, Neutral, Hostile and Boss mobs, with a page per mob listing its
   variants. The category pages also explain every mob's powers. Lost it? Craft a new one from a **book + bone**.
 - Collect all **87 required mob heads** to become a **Trophy Master**: a title

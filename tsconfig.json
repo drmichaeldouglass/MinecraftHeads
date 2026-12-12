@@ -9,5 +9,5 @@
     "moduleResolution": "Bundler",
     "skipLibCheck": true
   },
-  "files": ["src/scripts/abilities.js"]
+  "files": ["src/scripts/abilities.js", "dist/MobTrophies_BP/scripts/main.js"]
 }

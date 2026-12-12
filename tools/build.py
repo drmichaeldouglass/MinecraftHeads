@@ -35,7 +35,7 @@ RP = DIST / "MobTrophies_RP"
 SCRIPTS_SRC = ROOT / "src" / "scripts"
 
 NS = "mh"
-VERSION = [1, 2, 1]
+VERSION = [1, 4, 0]
 MIN_ENGINE = [1, 21, 90]
 BLOCK_FORMAT = "1.21.90"
 ITEM_FORMAT = "1.21.90"
@@ -648,6 +648,35 @@ def check_keys():
             seen_heads.add(t.key)
 
 
+def power_icons():
+    """Power glyphs E700-E70C in the order used by ICONS in abilities.js."""
+    patterns = [
+        ("#53d9ff", [".....##", "....##.", "...##..", "#.##...", ".##....", ".#.#...", "#...#.."]),
+        ("#fcce73", ["...####", ".....##", "....#.#", "...#..#", "###....", "##.....", "#.#...."]),
+        ("#ff7456", ["#..#..#", ".#.#.#.", "..###..", "#######", "..###..", ".#.#.#.", "#..#..#"]),
+        ("#db87ff", ["..###..", ".#...#.", "#..#..#", "#.###.#", "#..#..#", ".#...#.", "..###.."]),
+        ("#71e7ce", ["#..#...", ".#..#..", "..#..#.", "...#..#", "..#..#.", ".#..#..", "#..#..."]),
+        ("#a4e785", ["..###..", "..#.#..", ".#...#.", "#..#..#", "#.###.#", "#..#..#", ".#####."]),
+        ("#74caff", ["##...##", ".......", "##...##", "##...##", "##...##", ".#####.", "..###.."]),
+        ("#a4e785", ["....###", "....###", "###.##.", "####...", ".###...", "...#...", "..###.."]),
+        ("#b2eaff", ["......#", "...####", ".#####.", "####...", "#####..", "###....", "#......"]),
+        ("#57ccff", [".......", ".##..##", "#..##..", ".......", ".##..##", "#..##..", "......."]),
+        ("#eab679", ["#.....#", "#######", "#.....#", "#######", "#.....#", "#######", "#.....#"]),
+        ("#ffb590", [".....##", "....###", "...###.", "#.###..", ".###...", ".##.#..", "#......"]),
+        ("#ffd05c", ["..###..", "#######", "###.###", "###.###", ".#####.", "..###..", "...#..."]),
+    ]
+    atlas = Image.new("RGBA", (256, 256))
+    draw = ImageDraw.Draw(atlas)
+    for i, (colour, rows) in enumerate(patterns):
+        for y, row in enumerate(rows):
+            for x, pixel in enumerate(row):
+                if pixel == "#":
+                    u, v = 16 * i + 2 * x + 1, 2 * y + 1
+                    draw.rectangle((u, v, u + 1, v + 1), fill=colour)
+    (RP / "font").mkdir(exist_ok=True)
+    atlas.save(RP / "font" / "glyph_E7.png")
+
+
 def main():
     check_keys()
     clean()
@@ -675,6 +704,7 @@ def main():
         rp_lang.append(f"tile.{block_id(head)}.name={head.name}")
 
     # Resource pack
+    power_icons()
     write_json(RP / "textures" / "terrain_texture.json", {
         "resource_pack_name": "mob_trophies",
         "texture_name": "atlas.terrain",
@@ -717,6 +747,8 @@ def main():
                 "minecraft:display_name": {"value": "Trophy Ledger"},
                 "minecraft:max_stack_size": 1,
                 "minecraft:glint": True,
+                "minecraft:interact_button": "Open Ledger",
+                "mh:open_ledger": {},
             },
         },
     })
