@@ -289,3 +289,34 @@ test("respawn clears stale leases and retained cooldowns still block attacks", (
   events.playerSpawn({ player }); player.isSneaking = false; tick();
   press(player); assert.equal(victim.damage.length, 1);
 });
+
+test("recent hits cannot auto-target pets, players, armour stands or nonliving entities", () => {
+  const { Player, equip, tick, press, target, events } = setup();
+  const player = new Player("one");
+  equip(player, "evoker"); tick();
+  const behind = { x: -4, y: 64, z: 0 };
+  const pet = target(behind, ["minecraft:health", "minecraft:is_tamed"]);
+  for (const victim of [pet, { ...target(behind), typeId: "minecraft:player" },
+      { ...target(behind), typeId: "minecraft:armor_stand" }, target(behind, [])]) {
+    events.entityHitEntity({ damagingEntity: player, hitEntity: victim });
+    press(player);
+    assert.equal(victim.damage.length, 0);
+    assert.match(player.messages.at(-1), /Missed/);
+    player.isSneaking = false; tick();
+  }
+  player.hits = [{ entity: pet }];
+  press(player);
+  assert.equal(pet.damage.length, 1);
+});
+
+test("night vision refreshes before the last ten seconds and clears on removal", () => {
+  const { Player, equip, tick } = setup();
+  const player = new Player("one");
+  equip(player, "zombie"); tick();
+  for (let i = 0; i < 350; i++) {
+    tick(1);
+    assert.ok(player.effects.get("night_vision").duration > 200);
+  }
+  player.helmet = undefined; tick();
+  assert.equal(player.effects.has("night_vision"), false);
+});

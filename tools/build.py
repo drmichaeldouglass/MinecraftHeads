@@ -35,7 +35,7 @@ RP = DIST / "MobTrophies_RP"
 SCRIPTS_SRC = ROOT / "src" / "scripts"
 
 NS = "mh"
-VERSION = [1, 2, 1]
+VERSION = [1, 2, 2]
 MIN_ENGINE = [1, 21, 90]
 BLOCK_FORMAT = "1.21.90"
 ITEM_FORMAT = "1.21.90"
@@ -717,6 +717,8 @@ def main():
                 "minecraft:display_name": {"value": "Trophy Ledger"},
                 "minecraft:max_stack_size": 1,
                 "minecraft:glint": True,
+                "minecraft:interact_button": "Open Ledger",
+                "mh:open_ledger": {},
             },
         },
     })

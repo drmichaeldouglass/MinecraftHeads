@@ -8,6 +8,7 @@
   },
   "devDependencies": {
     "@minecraft/server": "2.0.0",
+    "@minecraft/server-ui": "2.0.0",
     "typescript": "7.0.2"
   }
 }

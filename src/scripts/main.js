@@ -94,12 +94,13 @@ function readTrait(entity, trait) {
 /**
  * Pick the head that matches the mob's variant. Falls back to the first
  * (default) head if the variant is unknown, e.g. one added by a game update.
- * @param {{ heads: { match: Record<string, unknown> }[] }} mob
+ * @param {{ heads: { item: string, match: Record<string, unknown> }[] }} mob
  * @param {import("@minecraft/server").Entity} entity
  */
 function headFor(mob, entity) {
   if (mob.heads.length === 1) return mob.heads[0];
   const seen = new Map();
+  /** @param {string} trait */
   const read = (trait) => {
     if (!seen.has(trait)) seen.set(trait, readTrait(entity, trait));
     return seen.get(trait);
@@ -151,9 +152,9 @@ world.afterEvents.entityDie.subscribe((event) => {
 });
 
 // Breaking an active creaking heart is how a player defeats a creaking.
-world.beforeEvents.playerBreakBlock.subscribe((event) => {
-  const block = event.block;
-  if (block.typeId !== CREAKING_HEART) return;
+world.afterEvents.playerBreakBlock.subscribe((event) => {
+  const { block, brokenBlockPermutation: broken } = event;
+  if (broken.type.id !== CREAKING_HEART || broken.getState("creaking_heart_state") !== "awake") return;
 
   const location = block.center();
   const dimension = block.dimension;
@@ -166,8 +167,7 @@ world.beforeEvents.playerBreakBlock.subscribe((event) => {
 
   const mob = mobByEntity.get("minecraft:creaking");
   if (!mob || Math.random() >= DROP_CHANCE) return;
-  // World changes are not allowed inside before-events, so drop it next tick.
-  system.run(() => dropHead(mob.heads[0], dimension, location));
+  dropHead(mob.heads[0], dimension, location);
 });
 
 // ---------------------------------------------------------------------------
@@ -240,6 +240,9 @@ function scanInventory(player) {
   const container = player.getComponent("minecraft:inventory")?.container;
   if (!container) return;
 
+  if (player.getDynamicProperty(PROP_LEDGER_GIVEN) !== true && container.emptySlotsCount > 0) {
+    giveLedger(player, container);
+  }
   const set = getCollection(player);
   const items = [];
   for (let slot = 0; slot < container.size; slot++) {
@@ -290,6 +293,11 @@ world.afterEvents.playerLeave.subscribe((event) => {
 // Trophy Ledger
 // ---------------------------------------------------------------------------
 
+/** @param {unknown} error */
+function formError(error) {
+  console.warn("[Mob Trophies] Ledger could not open: " + error);
+}
+
 /** @param {number} done @param {number} total */
 function progressBar(done, total) {
   const width = 20;
@@ -326,7 +334,7 @@ function showVariants(player, mob, back) {
     .show(player)
     .then((r) => {
       if (!r.canceled && r.selection === 0) back();
-    });
+    }).catch(formError);
 }
 
 /** @param {Player} player @param {string} title @param {typeof MOBS} mobs */
@@ -343,7 +351,7 @@ function showPage(player, title, mobs) {
     const mob = withVariants[r.selection];
     if (mob) showVariants(player, mob, () => showPage(player, title, mobs));
     else showLedger(player);
-  });
+  }).catch(formError);
 }
 
 /** @param {Player} player */
@@ -364,6 +372,7 @@ function showLedger(player) {
         "Open a category below for each mob's powers and controls."
     );
 
+  /** @type {{ title: string, mobs: typeof MOBS }[]} */
   const pages = [];
   for (const category of CATEGORIES) {
     const mobs = REQUIRED.filter((m) => m.category === category);
@@ -383,25 +392,31 @@ function showLedger(player) {
     if (response.canceled || response.selection === undefined) return;
     const page = pages[response.selection];
     if (page) showPage(player, page.title, page.mobs);
-  });
+  }).catch(formError);
 }
 
-world.afterEvents.itemUse.subscribe((event) => {
-  if (event.itemStack.typeId === LEDGER_ID) showLedger(event.source);
+system.beforeEvents.startup.subscribe(({ itemComponentRegistry }) => {
+  itemComponentRegistry.registerCustomComponent("mh:open_ledger", {
+    onUse: ({ source }) => showLedger(source),
+  });
 });
 
-world.afterEvents.playerSpawn.subscribe((event) => {
-  const player = event.player;
-  if (!event.initialSpawn || player.getDynamicProperty(PROP_LEDGER_GIVEN) === true) return;
+world.afterEvents.playerSpawn.subscribe(({ player, initialSpawn }) => {
+  if (!initialSpawn || player.getDynamicProperty(PROP_LEDGER_GIVEN) === true) return;
   const container = player.getComponent("minecraft:inventory")?.container;
-  if (!container) return;
-  container.addItem(new ItemStack(LEDGER_ID, 1));
+  if (container) giveLedger(player, container);
+});
+
+/** @param {Player} player @param {import("@minecraft/server").Container} container */
+function giveLedger(player, container) {
+  // Retry from the inventory scan once the player has room.
+  if (container.addItem(new ItemStack(LEDGER_ID, 1))) return;
   player.setDynamicProperty(PROP_LEDGER_GIVEN, true);
   player.sendMessage(
     "§6[Trophies] §fEvery mob now drops its head when you kill it. " +
       "Use your §eTrophy Ledger§f to track your collection!"
   );
-});
+}
 
 // /scriptevent mh:ledger  opens the ledger for the player who runs it
 // /scriptevent mh:reset   clears that player's collection (for testing)

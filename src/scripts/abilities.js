@@ -222,7 +222,8 @@ function syncEffects(player, state, wanted, now) {
     const current = player.getEffect(effect.id);
     const lease = state.effects.get(effect.id);
     if (current && !lease) continue;
-    if (current && current.duration > 20) continue;
+    const refreshAt = effect.id === "night_vision" ? 220 : 20;
+    if (current && current.duration > refreshAt) continue;
     // A longer night-vision lease avoids the vanilla end-of-effect flicker.
     const duration = effect.id === "night_vision" ? 300 : EFFECT_TICKS;
     player.addEffect(effect.id, duration, { amplifier: effect.amplifier, showParticles: false });
@@ -258,7 +259,9 @@ function inSight(player, from, to) {
 
 /** Mobs that aim assist may pick: not players, pets, armour stands or boats. @param {Player} player @param {Entity} entity */
 function assistable(player, entity) {
-  return entity.isValid && entity.id !== player.id && !!entity.getComponent("minecraft:health") &&
+  return entity.isValid && entity.id !== player.id && !(entity instanceof Player) &&
+    entity.typeId !== "minecraft:player" && entity.typeId !== "minecraft:armor_stand" &&
+    !!entity.getComponent("minecraft:health") &&
     !entity.getComponent("minecraft:is_tamed");
 }
 
@@ -294,7 +297,7 @@ function aimTarget(player, range, throughWalls = false) {
   }
 
   const recent = recentHits.get(player.id);
-  if (recent && system.currentTick - recent.tick <= RECENT_HIT_TICKS && recent.entity.isValid &&
+  if (recent && system.currentTick - recent.tick <= RECENT_HIT_TICKS && assistable(player, recent.entity) &&
       recent.entity.dimension.id === player.dimension.id) {
     const middle = centre(recent.entity);
     if (length(offset(eye, middle)) <= range && (throughWalls || inSight(player, eye, middle))) return recent.entity;
@@ -660,6 +663,7 @@ export function startHeadAbilities(headByItem) {
     system.run(() => { if (event.projectile.isValid) event.projectile.remove(); });
   });
   world.afterEvents.playerSpawn.subscribe((event) => {
+    recentHits.delete(event.player.id);
     const state = states.get(event.player.id);
     if (!state) return;
     // Retain cooldowns through respawning, but discard dead effect leases.

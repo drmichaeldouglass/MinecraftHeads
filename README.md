@@ -86,7 +86,7 @@ Back up existing worlds before adding any add-on.
 ### Updating
 
 Import the new `.mcaddon` the same way. Then open the world's settings and
-check that both **Mob Trophies** packs show version **1.2.1**. If an old
+check that both **Mob Trophies** packs show version **1.2.2**. If an old
 version is still active, deactivate it and activate the new one. Your
 collection progress is kept.
 
@@ -158,7 +158,8 @@ Good to know:
   helmet slot. A mob counts towards the collection once you have any of its
   variants, and every variant is tracked too. Progress is saved per player in
   the world.
-- New players get a **Trophy Ledger** book. Use it to see your progress, split
+- New players get a **Trophy Ledger** book. If your inventory is full,
+  it arrives when you free a slot. Use it to see your progress, split
   into Passive, Neutral, Hostile and Boss mobs, with a page per mob listing its
   variants. The category pages also explain every mob's powers. Lost it? Craft a new one from a **book + bone**.
 - Collect all **87 required mob heads** to become a **Trophy Master**: a title
