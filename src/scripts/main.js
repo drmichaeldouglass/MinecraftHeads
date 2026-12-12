@@ -1,7 +1,7 @@
 import { world, system, EquipmentSlot, ItemStack, Player } from "@minecraft/server";
 import { ActionFormData } from "@minecraft/server-ui";
 import { MOBS } from "./heads.js";
-import { abilityDescription, startHeadAbilities } from "./abilities.js";
+import { abilityDescription, startHeadAbilities, mastery, upgrades, toggleHud, enderMarker } from "./abilities.js";
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -310,11 +310,11 @@ function tick(have, text) {
   return have ? `§a[X] §f${text}` : `§8[ ] §7${text}`;
 }
 
-/** @param {typeof MOBS} mobs @param {Set<string>} set */
-function listMobs(mobs, set) {
+/** @param {Player} player @param {typeof MOBS} mobs @param {Set<string>} set */
+function listMobs(player, mobs, set) {
   return mobs
     .map((m) => {
-      const line = tick(hasMob(m, set), m.name) + `\n§7${abilityDescription(m.key)}`;
+      const line = tick(hasMob(m, set), m.name + (m.heads.length === 1 ? " §6" + mastery(player, m.heads[0].key).summary : "")) + `\n§7${abilityDescription(m.key)}`;
       return m.heads.length > 1 ? `${line} §8(${headCount(m, set)}/${m.heads.length})` : line;
     })
     .join("\n");
@@ -328,7 +328,7 @@ function showVariants(player, mob, back) {
     .body(
       `Collected §e${headCount(mob, set)}§r of §e${mob.heads.length}§r ${mob.name} heads\n\n` +
         `§7${abilityDescription(mob.key)}§r\n\n` +
-        mob.heads.map((h) => tick(set.has(h.key), h.name)).join("\n")
+        mob.heads.map((h) => tick(set.has(h.key), h.name + " §6" + mastery(player, h.key).summary)).join("\n")
     )
     .button("Back")
     .show(player)
@@ -341,7 +341,7 @@ function showVariants(player, mob, back) {
 function showPage(player, title, mobs) {
   const set = getCollection(player);
   const withVariants = mobs.filter((m) => m.heads.length > 1);
-  const form = new ActionFormData().title(title).body(listMobs(mobs, set));
+  const form = new ActionFormData().title(title).body(listMobs(player, mobs, set));
   for (const mob of withVariants) {
     form.button(`${mob.name} variants\n§8${headCount(mob, set)}/${mob.heads.length}`);
   }
@@ -350,6 +350,30 @@ function showPage(player, title, mobs) {
     if (r.canceled || r.selection === undefined) return;
     const mob = withVariants[r.selection];
     if (mob) showVariants(player, mob, () => showPage(player, title, mobs));
+    else showLedger(player);
+  }).catch(formError);
+}
+
+/** @param {Player} player */
+function showMastery(player) {
+  const helmet = player.getComponent("minecraft:equippable")?.getEquipment(EquipmentSlot.Head);
+  const entry = helmet && headByItem.get(helmet.typeId);
+  const progress = entry && mastery(player, entry.head.key);
+  const marker = entry?.mob.key === "enderman" && progress?.level === 5;
+  let body = "Wear a trophy to see its upgrades.";
+  if (entry && progress) {
+    body = "§6" + entry.head.name + " §f" + progress.summary + "\n" +
+      progressBar(progress.xp, 200) + "\n\n§7Base power: " + abilityDescription(entry.mob.key) + "§r\n" +
+      upgrades(entry.mob.key).map((text, i) => tick(progress.level >= i + 2, "Lv " + (i + 2) + "  " + text)).join("\n");
+    if (marker) body += "\nRecall needs clear sight within 32 blocks and shares your teleport cooldown.";
+  }
+  const form = new ActionFormData().title("Head Mastery").body(body +
+    "\n\n§eXP§r  +1 every 30s worn, +2 per successful crouch power, +1 per melee trait hit (once per 5s)." +
+    "\nEach variant levels separately at 20, 60, 120 and 200 XP.");
+  if (marker) form.button("Set marker here").button("Return to marker");
+  form.button("Back").show(player).then(r => {
+    if (r.canceled || r.selection === undefined) return;
+    if (marker && r.selection < 2) player.sendMessage("§d[Enderman] §f" + enderMarker(player, headByItem, r.selection === 1));
     else showLedger(player);
   }).catch(formError);
 }
@@ -386,12 +410,16 @@ function showLedger(player) {
     form.button(`Bonus (experimental)\n§8${have}/${BONUS.length}`);
     pages.push({ title: "Bonus heads", mobs: BONUS });
   }
+  form.button("Head Mastery");
+  form.button(player.getDynamicProperty("mh:hud_off") === true ? "Show power HUD" : "Hide power HUD");
   form.button("Close");
 
   form.show(player).then((response) => {
     if (response.canceled || response.selection === undefined) return;
     const page = pages[response.selection];
     if (page) showPage(player, page.title, page.mobs);
+    else if (response.selection === pages.length) showMastery(player);
+    else if (response.selection === pages.length + 1) toggleHud(player);
   }).catch(formError);
 }
 

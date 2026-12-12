@@ -6,6 +6,7 @@ import { world, system, EquipmentSlot, Player, EntityDamageCause, InputButton, B
  * @typedef {object} HeadProfile
  * @property {string} description
  * @property {PassiveEffect[]} effects
+ * @property {boolean} [cleanseSlow]
  * @property {boolean} [fly]
  * @property {boolean} [swim]
  * @property {number} [swimSpeed]
@@ -24,7 +25,8 @@ import { world, system, EquipmentSlot, Player, EntityDamageCause, InputButton, B
  * @typedef {{ trail: string, impact?: string, sound: string, step?: number }} BeamFx
  * @typedef {{ key: string | undefined, effects: Map<string, { amplifier: number, until: number }>,
  *   cooldowns: Map<string, number>, sneaking: boolean, wasSneaking: boolean, sneakTick: number,
- *   readyAt?: number }} AbilityState
+ *   headId?: string, wearTicks: number, durations: Map<string, number>, nextHud?: number, drewHud?: boolean,
+ *   nextMelee?: number, escapeAt?: number, readyAt?: number }} AbilityState
  * @typedef {import("@minecraft/server").Entity} Entity
  * @typedef {import("@minecraft/server").Vector3} Vector3
  */
@@ -170,6 +172,107 @@ export function abilityDescription(key) {
   return profile ? profile.description + (profile.fly ? " Hold Jump to rise; crouch to descend." : "") : "No head ability.";
 }
 
+// Each variant has its own saved XP. Cooldowns still belong to the mob.
+const LEVELS = [0, 20, 60, 120, 200];
+const HUD_OFF = "mh:hud_off";
+const MARKER = "mh:ender_marker";
+/** @typedef {{key: string, name: string, item: string}} Trophy
+ * @typedef {Map<string, {mob: {key: string}, head: Trophy}>} HeadIndex */
+/** @param {Player} player @param {string} id */
+export function mastery(player, id) {
+  const raw = player.getDynamicProperty("mh:xp_" + id);
+  const xp = typeof raw === "number" && Number.isFinite(raw) ? Math.min(200, Math.max(0, Math.floor(raw))) : 0;
+  const level = LEVELS.filter(n => xp >= n).length;
+  return { xp, level, summary: "Lv " + level + (level === 5 ? " MAX" : " " + xp + "/" + LEVELS[level] + " XP") };
+}
+
+/** @param {Player} player @param {Trophy} head @param {number} points */
+function earn(player, head, points) {
+  const { xp, level } = mastery(player, head.key);
+  if (level === 5) return;
+  const next = Math.min(200, xp + points);
+  player.setDynamicProperty("mh:xp_" + head.key, next);
+  if (next >= LEVELS[level]) {
+    player.sendMessage("§6[Mastery] §f" + head.name + " reached level " + (level + 1) + "! Check the Trophy Ledger for upgrades.");
+    sound(player, "random.levelup");
+  }
+}
+
+/** @type {Record<string, string>} */
+const BOOST = { ray: "+4 range and +1 damage", shot: "+2 damage", dash: "Longer dash",
+  blast: "+2 blast damage", teleport: "+4 teleport distance", cleanse: "Also clears Slowness",
+  collect: "9-block collection radius", seeds: "9-block seed radius" };
+/** @param {string} key */
+export function upgrades(key) {
+  const a = ABILITIES[key].action;
+  if (key === "enderman") return ["16-block teleport", "3.2s cooldown", "Auto-escape at 3 hearts or less", "Set and recall a marker in this menu"];
+  return a ? [BOOST[a], "20% shorter cooldown", "+1 Resistance level", "35% shorter cooldown (total)"]
+    : ["+1 Speed level", "+1 Haste level", "+1 Resistance level", "+1 Regeneration level"];
+}
+
+/** @param {string} key @param {number} level @returns {HeadProfile} */
+function upgraded(key, level) {
+  const base = ABILITIES[key];
+  if (level === 1) return base;
+  const p = { ...base, effects: [...base.effects] };
+  /** @param {string} id */
+  function boost(id) {
+    const i = p.effects.findIndex(e => e.id === id);
+    if (i < 0) p.effects.push(E(id));
+    else p.effects[i] = E(id, p.effects[i].amplifier + 1);
+  }
+  if (p.action) {
+    if (p.action === "teleport") p.distance = (p.distance ?? 12) + 4;
+    if (p.action === "ray") { p.range = (p.range ?? 16) + 4; p.damage = (p.damage ?? 0) + 1; }
+    if (p.action === "shot") p.damage = (p.damage ?? 4) + 2;
+    if (p.action === "blast") p.damage = 12;
+    if (p.action === "dash") p.distance = 2;
+    if (p.action === "collect" || p.action === "seeds") p.range = 9;
+    if (p.action === "cleanse") p.cleanseSlow = true;
+    if (level >= 3) p.cooldown = Math.round((p.cooldown ?? 20) * (level === 5 && key !== "enderman" ? 0.65 : 0.8));
+  } else {
+    boost("speed");
+    if (level >= 3) boost("haste");
+    if (level >= 5) boost("regeneration");
+  }
+  if (level >= 4 && key !== "enderman") boost("resistance");
+  return p;
+}
+
+// Corresponds to the icons in font/glyph_E7.png.
+/** @type {Record<string, number>} */
+const ICONS = { ray: 0, shot: 1, blast: 2, teleport: 3, dash: 4, cleanse: 5,
+  collect: 6, seeds: 7, fly: 8, swim: 9, climb: 10, melee: 11, passive: 12 };
+/** @param {Player} player @param {AbilityState} state @param {Trophy} head @param {HeadProfile} p */
+function drawHud(player, state, head, p) {
+  const now = system.currentTick;
+  if (now < (state.nextHud ?? 0) || player.getDynamicProperty(HUD_OFF) === true) return;
+  const kind = p.action ?? (p.fly ? "fly" : p.swim ? "swim" : p.climb ? "climb" : p.melee ? "melee" : "passive");
+  const icon = String.fromCharCode(0xe700 + ICONS[kind]);
+  const left = Math.max(0, (state.cooldowns.get(state.key ?? "") ?? 0) - now);
+  const total = state.durations.get(state.key ?? "") ?? 1;
+  const filled = Math.max(0, 10 - Math.ceil(10 * left / total));
+  const status = left ? "§b" + "|".repeat(filled) + "§8" + "|".repeat(10 - filled) + " §f" +
+    (Math.ceil(left / 2) / 10).toFixed(1) + "s" : p.action ? "§aReady" : "§b" + kind.toUpperCase();
+  player.onScreenDisplay.setActionBar(icon + " §f" + head.name.replace(/ Head$/, "") +
+    " §6" + mastery(player, head.key).summary + " §r" + status);
+  state.nextHud = now + (left ? Math.min(5, left) : 20);
+  state.drewHud = true;
+}
+
+/** @param {Player} player */
+export function toggleHud(player) {
+  const hidden = player.getDynamicProperty(HUD_OFF) !== true;
+  player.setDynamicProperty(HUD_OFF, hidden);
+  const state = states.get(player.id);
+  if (state) {
+    if (hidden && state.drewHud) player.onScreenDisplay.setActionBar("");
+    state.drewHud = false;
+    state.nextHud = 0;
+  }
+  player.sendMessage("§6[Trophies] §fPower HUD " + (hidden ? "off" : "on"));
+}
+
 const CHECK_INTERVAL = 5;
 const EFFECT_TICKS = 80;
 // Aim assist: aimed powers also lock on to a mob within this angle of the
@@ -183,18 +286,20 @@ const RECENT_HIT_TICKS = 200;
 const READY_NOTICE = 60;
 /** @type {Map<string, AbilityState>} */
 const states = new Map();
-/** @type {Map<string, { player: Player, profile: HeadProfile }>} */
+/** @type {Map<string, { player: Player, profile: HeadProfile, head: Trophy }>} */
 const projectiles = new Map();
 /** @type {Map<string, { entity: Entity, tick: number }>} */
 const recentHits = new Map();
 const SEEDS = new Set(["minecraft:wheat_seeds", "minecraft:melon_seeds", "minecraft:pumpkin_seeds",
   "minecraft:beetroot_seeds", "minecraft:torchflower_seeds", "minecraft:pitcher_pod"]);
 
-/** @param {Player} player @param {Map<string, {mob: {key: string}}>} headByItem */
+/** @param {Player} player @param {HeadIndex} headByItem */
 function wornProfile(player, headByItem) {
   const item = player.getComponent("minecraft:equippable")?.getEquipment(EquipmentSlot.Head);
   const entry = item && headByItem.get(item.typeId);
-  return entry && { key: entry.mob.key, profile: ABILITIES[entry.mob.key] };
+  if (!entry) return;
+  const { level } = mastery(player, entry.head.key);
+  return { key: entry.mob.key, head: entry.head, level, profile: upgraded(entry.mob.key, level) };
 }
 
 // Only remove effects we granted. Potions/beacons already active are left
@@ -377,6 +482,59 @@ function strike(player, target, damage, hit = {}) {
   }
 }
 
+/** @param {Player} player @param {Vector3} point */
+function landing(player, point) {
+  const x = Math.floor(point.x), y = Math.floor(point.y), z = Math.floor(point.z);
+  try {
+    const dim = player.dimension;
+    if (!dim.getBlock({ x, y, z })?.isAir || !dim.getBlock({ x, y: y + 1, z })?.isAir) return;
+    const below = dim.getBlock({ x, y: y - 1, z });
+    if (!below || below.isAir || below.isLiquid ||
+        ["minecraft:magma", "minecraft:campfire", "minecraft:soul_campfire", "minecraft:cactus",
+         "minecraft:powder_snow", "minecraft:pointed_dripstone"].includes(below.typeId)) return;
+    const ground = dim.getBlockFromRay({ x: x + 0.5, y: y + 0.01, z: z + 0.5 },
+      { x: 0, y: -1, z: 0 }, { maxDistance: 1.2, includeLiquidBlocks: true });
+    if (ground?.block.location.y === y - 1) return { x: x + 0.5, y, z: z + 0.5 };
+  } catch {
+    // An unloaded chunk or a world boundary is never a valid destination.
+  }
+}
+
+/** @param {Player} player @param {HeadIndex} index @param {boolean} recall */
+export function enderMarker(player, index, recall) {
+  const worn = wornProfile(player, index);
+  const state = states.get(player.id);
+  if (worn?.key !== "enderman" || worn.level < 5 || state?.key !== worn.key)
+    return "Equip a level 5 Enderman head first.";
+  if (!recall) {
+    const point = landing(player, player.location);
+    if (!point) return "Stand on safe ground with space above you.";
+    player.setDynamicProperty(MARKER, JSON.stringify({ ...point, dimension: player.dimension.id }));
+    return "Marker set at " + [point.x, point.y, point.z].join(", ");
+  }
+  const now = system.currentTick;
+  if ((state.cooldowns.get(worn.key) ?? 0) > now) return "Teleport is recharging.";
+  const raw = player.getDynamicProperty(MARKER);
+  if (typeof raw !== "string") return "Set a marker first.";
+  try {
+    const m = JSON.parse(raw);
+    if (m?.dimension !== player.dimension.id || ![m.x, m.y, m.z].every(Number.isFinite) ||
+        length(offset(player.location, m)) > 32) return "Stay within 32 blocks in the same dimension.";
+    const destination = landing(player, m);
+    if (!destination || !inSight(player, player.getHeadLocation(), { ...destination, y: destination.y + 1 }) ||
+        !player.tryTeleport(destination, { checkForBlocks: true })) return "Marker blocked or unsafe.";
+    const duration = worn.profile.cooldown ?? 64;
+    state.cooldowns.set(worn.key, now + duration);
+    state.durations.set(worn.key, duration);
+    state.readyAt = now + duration;
+    state.nextHud = 0;
+    sound(player, "mob.endermen.portal");
+    return "Returned to your marker.";
+  } catch {
+    return "Marker unavailable. Set a new one on safe ground.";
+  }
+}
+
 /** @param {Player} player @param {number} range */
 function teleportAhead(player, range) {
   const position = player.location;
@@ -397,30 +555,20 @@ function teleportAhead(player, range) {
     const z = position.z + direction.z / horizontal * distance;
     for (const offset of [0, 1, -1, 2, -2]) {
       const y = Math.floor(position.y) + offset;
-      const feet = player.dimension.getBlock({ x: Math.floor(x), y, z: Math.floor(z) });
-      const head = player.dimension.getBlock({ x: Math.floor(x), y: y + 1, z: Math.floor(z) });
-      const below = player.dimension.getBlock({ x: Math.floor(x), y: y - 1, z: Math.floor(z) });
-      if (!feet?.isAir || !head?.isAir || !below || below.isAir || below.isLiquid ||
-          ["minecraft:magma", "minecraft:campfire", "minecraft:soul_campfire", "minecraft:cactus"].includes(below.typeId)) continue;
-      // A collision ray distinguishes real ground from flowers/signs in 2.0,
-      // where Block.isSolid is not available.
-      const ground = player.dimension.getBlockFromRay(
-        { x: Math.floor(x) + 0.5, y: y + 0.01, z: Math.floor(z) + 0.5 },
-        { x: 0, y: -1, z: 0 }, { maxDistance: 1.2, includeLiquidBlocks: true });
-      if (ground?.block.location.y !== y - 1) continue;
-      if (player.tryTeleport({ x: Math.floor(x) + 0.5, y, z: Math.floor(z) + 0.5 }, { checkForBlocks: true })) return true;
+      const destination = landing(player, { x, y, z });
+      if (destination && player.tryTeleport(destination, { checkForBlocks: true })) return true;
     }
   }
   return false;
 }
 
 /** @param {Player} player @param {boolean} seeds */
-function collectDrops(player, seeds) {
+function collectDrops(player, seeds, range = 6) {
   const inventory = player.getComponent("minecraft:inventory")?.container;
   const held = inventory?.getItem(player.selectedSlotIndex);
   if (!inventory || (!seeds && !held)) return false;
   let collected = false;
-  for (const entity of player.dimension.getEntities({ type: "minecraft:item", location: player.location, maxDistance: 6 })) {
+  for (const entity of player.dimension.getEntities({ type: "minecraft:item", location: player.location, maxDistance: range })) {
     const stack = entity.getComponent("minecraft:item")?.itemStack;
     if (!stack || (seeds ? !SEEDS.has(stack.typeId) : stack.typeId !== held?.typeId)) continue;
     const remaining = inventory.addItem(stack);
@@ -432,34 +580,42 @@ function collectDrops(player, seeds) {
   return collected;
 }
 
-/** @param {Player} player @param {string} key @param {HeadProfile} profile */
-function action(player, key, profile) {
+/** @param {Player} player @param {string} key @param {HeadProfile} profile @param {Trophy} head */
+function action(player, key, profile, head) {
   switch (profile.action) {
     case "teleport":
       if (!teleportAhead(player, profile.distance ?? 12)) return false;
       sound(player, "mob.endermen.portal");
       return true;
     case "cleanse":
+      if (!player.getEffect("poison") && !player.getEffect("wither") &&
+          !(profile.cleanseSlow && player.getEffect("slowness"))) return false;
+      if (profile.cleanseSlow) player.removeEffect("slowness");
       player.removeEffect("poison");
       player.removeEffect("wither");
       return true;
     case "collect":
     case "seeds":
-      return collectDrops(player, profile.action === "seeds");
+      return collectDrops(player, profile.action === "seeds", profile.range);
     case "dash": {
       const direction = player.getViewDirection();
-      player.applyKnockback({ x: direction.x * 1.5, z: direction.z * 1.5 }, 0.25);
+      player.applyKnockback({ x: direction.x * (profile.distance ?? 1.5), z: direction.z * (profile.distance ?? 1.5) }, 0.25);
       return true;
     }
-    case "blast":
+    case "blast": {
+      let struck = false;
       // Damage-only burst preserves builds and does not damage the wearer.
-      particle(player, "minecraft:large_explosion", player.location);
-      sound(player, "random.explode");
       for (const target of player.dimension.getEntities({ location: player.location, maxDistance: 5 })) {
         if (target.id === player.id || !target.getComponent("minecraft:health")) continue;
-        strike(player, target, 10, knock);
+        struck = true;
+        strike(player, target, profile.damage ?? 10, knock);
       }
-      return true;
+      if (struck) {
+        particle(player, "minecraft:large_explosion", player.location);
+        sound(player, "random.explode");
+      }
+      return struck;
+    }
     case "ray": {
       const range = profile.range ?? 16;
       const fx = BEAMS[key] ?? DEFAULT_BEAM;
@@ -487,7 +643,7 @@ function action(player, key, profile) {
       }
       projectile.owner = player;
       // Native arrows already inflict damage; apply only extra traits on hit.
-      projectiles.set(entity.id, { player, profile });
+      projectiles.set(entity.id, { player, profile, head });
       system.runTimeout(() => {
         projectiles.delete(entity.id);
         if (entity.isValid) entity.remove();
@@ -525,20 +681,30 @@ function move(player, profile) {
 
 /**
  * Use the worn head's special power, if it has one and it is off cooldown.
+ * @param {Trophy} head
  * @param {Player} player @param {AbilityState} state @param {string} key @param {HeadProfile} profile
  */
-function usePower(player, state, key, profile) {
+function usePower(player, state, key, profile, head) {
   const now = system.currentTick;
   const ready = state.cooldowns.get(key) ?? 0;
   if (now < ready) {
     player.onScreenDisplay.setActionBar("§eHead power ready in " + Math.ceil((ready - now) / 20) + "s");
-  } else if (action(player, key, profile)) {
+  } else if (action(player, key, profile, head)) {
     const cooldown = profile.cooldown ?? 20;
     state.cooldowns.set(key, now + cooldown);
+    state.durations.set(key, cooldown);
+    state.nextHud = 0;
+    if (profile.action !== "shot") earn(player, head, 2);
+    drawHud(player, state, head, profile);
     state.readyAt = cooldown >= READY_NOTICE ? now + cooldown : undefined;
+  } else if (profile.action === "cleanse") {
+    state.nextHud = now + 30;
+    player.onScreenDisplay.setActionBar("§7No harmful effects to cleanse.");
   } else if (profile.action === "ray") {
+    state.nextHud = now + 30;
     player.onScreenDisplay.setActionBar("§7Missed: no mob in range. Face a mob and crouch again.");
   } else {
+    state.nextHud = now + 30;
     player.onScreenDisplay.setActionBar("§7No suitable target, drop or safe destination.");
   }
 }
@@ -551,7 +717,7 @@ function trackCrouch(player, state) {
   state.sneakTick = system.currentTick;
 }
 
-/** @param {Map<string, {mob: {key: string}}>} headByItem */
+/** @param {HeadIndex} headByItem */
 export function startHeadAbilities(headByItem) {
   // Crouch changes are tracked every tick so a press can tell whether the
   // player was standing just before it (see playerButtonInput below).
@@ -574,17 +740,25 @@ export function startHeadAbilities(headByItem) {
         const worn = wornProfile(player, headByItem);
         let state = states.get(player.id);
         if (!state) {
-          state = { key: undefined, effects: new Map(), cooldowns: new Map(), sneaking: player.isSneaking,
+          state = { key: undefined, effects: new Map(), cooldowns: new Map(), durations: new Map(), wearTicks: 0, sneaking: player.isSneaking,
             wasSneaking: player.isSneaking, sneakTick: now };
           states.set(player.id, state);
         }
         trackCrouch(player, state);
         const profile = worn?.profile;
+        if (state.headId !== worn?.head.key) {
+          if (state.drewHud) player.onScreenDisplay.setActionBar("");
+          state.drewHud = false;
+          state.headId = worn?.head.key;
+          state.wearTicks = 0;
+          state.nextHud = 0;
+        }
         if (state.key !== worn?.key) {
           syncEffects(player, state, [], now);
           state.key = worn?.key;
           state.readyAt = undefined;
-          if (profile) player.sendMessage("§6[Head power] §f" + abilityDescription(worn.key));
+          if (profile) player.sendMessage("§6[Head power] §f" + (worn.level > 1 ? "Base: " : "") +
+            abilityDescription(worn.key) + (worn.level > 1 ? " §a" + upgrades(worn.key).slice(0, worn.level - 1).join(", ") : ""));
         }
         const wanted = profile ? [...profile.effects] : [];
         if (profile?.shell && player.isSneaking) {
@@ -594,12 +768,20 @@ export function startHeadAbilities(headByItem) {
         }
         if (profile?.hide && player.isSneaking) wanted.push(E("invisibility"));
         syncEffects(player, state, wanted, now);
-        if (profile) move(player, profile);
+        if (profile && worn) {
+          move(player, profile);
+          state.wearTicks += CHECK_INTERVAL;
+          if (state.wearTicks >= 600) {
+            earn(player, worn.head, 1);
+            state.wearTicks = 0;
+          }
+          drawHud(player, state, worn.head, profile);
+        }
         if (state.readyAt !== undefined && now >= state.readyAt) {
           state.readyAt = undefined;
-          if (profile?.action) player.onScreenDisplay.setActionBar("§aHead power ready");
+          if (profile?.action && !state.drewHud) player.onScreenDisplay.setActionBar("§aHead power ready");
         }
-        if (!profile && state.effects.size === 0 && [...state.cooldowns.values()].every((until) => until <= now)) {
+        if (!profile && (state.escapeAt ?? 0) <= now && state.effects.size === 0 && [...state.cooldowns.values()].every((until) => until <= now)) {
           states.delete(player.id);
         }
       } catch (error) {
@@ -608,11 +790,32 @@ export function startHeadAbilities(headByItem) {
     }
   }, CHECK_INTERVAL);
 
+  world.afterEvents.entityHurt.subscribe(({ hurtEntity: player }) => {
+    if (!(player instanceof Player)) return;
+    const state = states.get(player.id);
+    if (!state || state.key !== "enderman" || system.currentTick < (state.escapeAt ?? 0)) return;
+    const worn = wornProfile(player, headByItem);
+    const hp = player.getComponent("minecraft:health")?.currentValue;
+    if (worn?.key !== "enderman" || worn.level < 4 || !hp || hp > 6) return;
+    if (teleportAhead(player, 16)) {
+      state.escapeAt = system.currentTick + 1200;
+      player.sendMessage("§dEnderman escape! §fRecharges in 60s.");
+      sound(player, "mob.endermen.portal");
+    }
+  });
+
   world.afterEvents.entityHitEntity.subscribe((event) => {
     if (!(event.damagingEntity instanceof Player)) return;
     try {
       const player = event.damagingEntity;
-      const profile = wornProfile(player, headByItem)?.profile;
+      const worn = wornProfile(player, headByItem);
+      const profile = worn?.profile;
+      const state = states.get(player.id);
+      if (worn && state && state.headId === worn.head.key && profile?.melee &&
+          system.currentTick >= (state.nextMelee ?? 0) && assistable(player, event.hitEntity)) {
+        state.nextMelee = system.currentTick + 100;
+        earn(player, worn.head, 1);
+      }
       // A touch player taps the mob they fight, so it makes a good fallback target.
       recentHits.set(player.id, { entity: event.hitEntity, tick: system.currentTick });
       if (profile?.melee) strike(player, event.hitEntity, 0, profile.melee);
@@ -635,7 +838,7 @@ export function startHeadAbilities(headByItem) {
       if (!state || !worn?.profile?.action || state.key !== worn.key) return;
       const recentChange = system.currentTick - state.sneakTick <= 1;
       if (recentChange ? state.wasSneaking : state.sneaking) return;
-      usePower(player, state, worn.key, worn.profile);
+      usePower(player, state, worn.key, worn.profile, worn.head);
     } catch (error) {
       console.warn("[Mob Trophies] Head power failed: " + error);
     }
@@ -649,6 +852,7 @@ export function startHeadAbilities(headByItem) {
       const target = event.getEntityHit().entity;
       const { player, profile } = shot;
       if (player.isValid && target?.isValid) {
+        if (target.getComponent("minecraft:health")) earn(player, shot.head, 2);
         // Snowballs normally do no damage; arrows keep their native damage.
         strike(player, target, profile.projectile === "minecraft:snowball" ? (profile.damage ?? 0) : Math.max(0, (profile.damage ?? 4) - 4), profile.hit);
       }
@@ -669,6 +873,7 @@ export function startHeadAbilities(headByItem) {
     // Retain cooldowns through respawning, but discard dead effect leases.
     syncEffects(event.player, state, [], system.currentTick);
     state.key = undefined;
+    state.headId = undefined;
   });
   world.afterEvents.playerLeave.subscribe((event) => {
     states.delete(event.playerId);

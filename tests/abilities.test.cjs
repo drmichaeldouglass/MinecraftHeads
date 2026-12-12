@@ -22,6 +22,7 @@ function setup() {
   }) };
   class Player {
     constructor(id) {
+      this.props = new Map();
       this.id = id; this.isValid = true; this.effects = new Map(); this.isSneaking = false;
       this.isJumping = false; this.isSwimming = false; this.selectedSlotIndex = 0;
       this.location = { x: 0, y: 64, z: 0 }; this.messages = []; this.impulses = [];
@@ -31,7 +32,10 @@ function setup() {
         getBlock: p => ({ isAir: p.y >= 64, isLiquid: false, typeId: p.y >= 64 ? "minecraft:air" : "minecraft:stone", location: p }) };
       players.push(this);
     }
+    getDynamicProperty(key) { return this.props.get(key); }
+    setDynamicProperty(key, value) { this.props.set(key, value); }
     getComponent(id) {
+      if (id === "minecraft:health") return { currentValue: this.hp ?? 20 };
       if (id === "minecraft:equippable") return { getEquipment: () => this.helmet ? { typeId: this.helmet } : undefined };
     }
     getEffect(id) { return this.effects.get(id); }
@@ -49,7 +53,7 @@ function setup() {
   const context = vm.createContext({ world, system, Player, EquipmentSlot: { Head: "Head" },
     EntityDamageCause: { magic: "magic" }, InputButton: { Sneak: "Sneak", Jump: "Jump" },
     ButtonState: { Pressed: "Pressed", Released: "Released" }, console });
-  vm.runInContext(code + "\nthis.api = { ABILITIES, abilityDescription, startHeadAbilities };", context);
+  vm.runInContext(code + "\nthis.api = { ABILITIES, abilityDescription, startHeadAbilities, mastery, upgraded, upgrades, toggleHud, enderMarker };", context);
   const lookup = new Map(MOBS.flatMap(m => m.heads.map(h => [h.item, { mob: m, head: h }])));
   context.api.startHeadAbilities(lookup);
   // Advance the game one tick at a time, running each interval on its period.
@@ -80,7 +84,7 @@ function setup() {
     getComponent: id => components.includes(id) ? {} : undefined,
     applyDamage(amount, options) { this.damage.push({ amount, options }); },
     addEffect(...args) { this.effects.push(args); }, setOnFire() {}, applyKnockback() {} });
-  return { api: context.api, Player, events, timers, tick, press, equip, target, players };
+  return { api: context.api, lookup, Player, events, timers, tick, press, equip, target, players };
 }
 
 test("every mob and all 205 heads resolve to a documented ability", () => {
@@ -220,8 +224,8 @@ test("head projectiles lead an assisted target and the ready notice follows long
   equip(player, "bogged"); tick(); press(player);
   assert.ok(component.velocity.z > 0.3);
   assert.ok(component.velocity.y > 0);
-  player.isSneaking = false; tick(55); assert.ok(!player.messages.includes("§aHead power ready"));
-  tick(5); assert.ok(player.messages.includes("§aHead power ready"));
+  player.isSneaking = false; tick(55); assert.match(player.messages.at(-1), /0.3s/);
+  tick(5); assert.match(player.messages.at(-1), /Ready/);
 });
 
 test("melee traits use the currently worn head", () => {
@@ -275,7 +279,11 @@ test("head projectiles have player ownership, traits, and cleanup", () => {
   };
   equip(player, "bogged"); tick(); press(player);
   assert.equal(component.owner, player); assert.equal(component.velocity.x, 2);
+  assert.equal(player.props.has("mh:xp_bogged"), false);
+  equip(player, "blaze"); tick();
   events.projectileHitEntity({ projectile: arrow, getEntityHit: () => ({ entity: victim }) });
+  assert.equal(player.props.get("mh:xp_bogged"), 2);
+  assert.equal(player.props.has("mh:xp_blaze"), false);
   assert.equal(victim.effects[0][0], "poison");
   for (const fn of timers) fn();
   assert.equal(arrow.isValid, false);
@@ -319,4 +327,133 @@ test("night vision refreshes before the last ten seconds and clears on removal",
   }
   player.helmet = undefined; tick();
   assert.equal(player.effects.has("night_vision"), false);
+});
+
+test("HUD shows an icon, XP, live cooldown and ready state, respects toggle and clears on removal", () => {
+  const { Player, api, equip, tick, press } = setup();
+  const p = new Player("hud");
+  equip(p, "camel"); tick();
+  assert.match(p.messages.at(-1), /^\ue704 .*Lv 1 0\/20 XP.*Ready/);
+  press(p);
+  assert.match(p.messages.at(-1), /2\/20 XP.*3\.0s/);
+  tick(30);
+  assert.match(p.messages.at(-1), /1\.5s/);
+  tick(35);
+  assert.ok(p.messages.some(m => m.includes("2/20 XP") && m.includes("Ready")));
+  api.toggleHud(p);
+  const count = p.messages.length;
+  tick(60);
+  assert.equal(p.messages.length, count);
+  api.toggleHud(p); tick();
+  assert.match(p.messages.at(-1), /Ready/);
+  p.helmet = undefined; tick();
+  assert.equal(p.messages.at(-1), "");
+});
+
+test("wear XP is per variant and player, survives leave and respawn and upgrades passive effects", () => {
+  const { api, Player, equip, tick, events } = setup();
+  const p = new Player("one"), other = new Player("two");
+  p.props.set("mh:xp_cat", 19);
+  equip(p, "cat"); tick(595);
+  assert.equal(p.effects.get("speed").amplifier, 0);
+  tick(10);
+  assert.equal(p.effects.get("speed").amplifier, 1);
+  assert.equal(api.mastery(p, "cat").level, 2);
+  assert.equal(api.mastery(other, "cat").xp, 0);
+  equip(p, "cat", 1); tick();
+  assert.equal(p.effects.get("speed").amplifier, 0);
+  events.playerSpawn({ player: p }); events.playerLeave({ playerId: p.id });
+  const rejoined = new Player("rejoined");
+  rejoined.props = new Map(p.props);
+  equip(rejoined, "cat"); tick();
+  assert.equal(rejoined.effects.get("speed").amplifier, 1);
+  assert.equal(api.mastery(rejoined, "cat").xp, 20);
+});
+
+test("all 205 heads have four cumulative upgrades, bounded XP and immutable base profiles", () => {
+  const { api, Player } = setup();
+  const p = new Player("one");
+  for (const m of MOBS) {
+    const base = JSON.stringify(api.ABILITIES[m.key]);
+    assert.equal(api.upgrades(m.key).filter(Boolean).length, 4, m.key);
+    for (const h of m.heads) {
+      let previous = base;
+      for (const [i, xp] of [0, 20, 60, 120, 200].entries()) {
+        p.props.set("mh:xp_" + h.key, xp);
+        assert.equal(api.mastery(p, h.key).level, i + 1);
+        const profile = JSON.stringify(api.upgraded(m.key, i + 1));
+        if (i && !(m.key === "enderman" && i >= 3)) assert.notEqual(profile, previous, h.name);
+        previous = profile;
+      }
+      assert.equal(JSON.stringify(api.ABILITIES[m.key]), base);
+    }
+  }
+  p.props.set("mh:xp_cat", 500);
+  assert.equal(api.mastery(p, "cat").xp, 200);
+  p.props.set("mh:xp_cat", "invalid");
+  assert.equal(api.mastery(p, "cat").xp, 0);
+});
+
+test("misses grant nothing, mastered beam gains damage and shorter cooldown", () => {
+  const { Player, equip, tick, press, target } = setup();
+  const p = new Player("one"), victim = target();
+  p.props.set("mh:xp_blaze", 199);
+  equip(p, "blaze"); tick(); press(p);
+  assert.equal(p.props.get("mh:xp_blaze"), 199);
+  p.isSneaking = false; tick();
+  p.hits = [{ entity: victim }]; press(p);
+  assert.equal(victim.damage[0].amount, 7);
+  assert.equal(p.props.get("mh:xp_blaze"), 200);
+  p.isSneaking = false; tick(30); press(p);
+  assert.equal(victim.damage.length, 1);
+  p.isSneaking = false; tick(5); press(p);
+  assert.equal(victim.damage.length, 2);
+  p.isSneaking = false; tick(26); press(p);
+  assert.equal(victim.damage.length, 3);
+});
+
+test("melee trait XP is rate limited", () => {
+  const { Player, events, tick, equip, target } = setup();
+  const p = new Player("one");
+  equip(p, "bee"); tick();
+  const hit = () => events.entityHitEntity({ damagingEntity: p, hitEntity: target() });
+  hit(); hit(); tick(99); hit();
+  assert.equal(p.props.get("mh:xp_bee"), 1);
+  tick(1); hit();
+  assert.equal(p.props.get("mh:xp_bee"), 2);
+});
+
+test("Enderman range, emergency escape, marker restrictions and shared recharge", () => {
+  const { api, Player, equip, tick, press, events, lookup } = setup();
+  const p = new Player("one");
+  p.dimension.getBlockFromRay = (origin, direction) => direction.y === -1 ?
+    { block: { location: { y: Math.floor(origin.y) - 1 } } } : undefined;
+  const marker = recall => api.enderMarker(p, lookup, recall);
+  const hurt = () => events.entityHurt({ hurtEntity: p });
+  equip(p, "enderman"); tick();
+  p.hp = 6; hurt(); assert.equal(p.destination, undefined);
+  p.props.set("mh:xp_enderman", 120);
+  assert.match(marker(false), /level 5/);
+  p.hp = 7; hurt(); assert.equal(p.destination, undefined);
+  p.hp = 6; hurt(); assert.equal(p.destination.x, 16.5);
+  p.destination = undefined; hurt(); assert.equal(p.destination, undefined);
+  p.props.set("mh:xp_enderman", 200);
+  assert.match(marker(false), /Marker set/);
+  p.dimension.id = "nether"; assert.match(marker(true), /same dimension/);
+  p.dimension.id = "overworld"; p.location.x = 35;
+  assert.match(marker(true), /32 blocks/);
+  p.location.x = 8;
+  const getBlock = p.dimension.getBlock;
+  p.dimension.getBlock = () => ({ isAir: false });
+  assert.match(marker(true), /unsafe/);
+  p.dimension.getBlock = getBlock;
+  assert.match(marker(true), /Returned/);
+  assert.equal(p.destination.x, 0.5);
+  p.destination = undefined; press(p);
+  assert.equal(p.destination, undefined);
+  p.isSneaking = false; tick(65); press(p);
+  assert.equal(p.destination.x, 24.5);
+  assert.match(marker(true), /recharging/);
+  p.helmet = undefined;
+  assert.match(marker(true), /Equip/);
 });
